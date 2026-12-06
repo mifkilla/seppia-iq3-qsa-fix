@@ -1,6 +1,7 @@
 #include "tier/host/slab.h"
 
 #include "core/host/math.h"
+#include "core/host/os.h"
 #include "tier/host/prefix.h"
 
 #include <algorithm>
@@ -125,7 +126,8 @@ std::vector<SlabEvicted> Slab::clear() {
 
 std::optional<PrefixMatch> Slab::find_prefix(std::span<const int32_t> prompt,
                                              int min_tokens) const {
-    return find_longest_prefix(slots_, prompt, min_tokens, Location::host_ram);
+    const bool allow_equal = env::integer_or("SEPPIA_M1_PARKED_FIX", 1) != 0;
+    return find_longest_prefix(slots_, prompt, min_tokens, Location::host_ram, allow_equal);
 }
 
 std::optional<SlabAllocation> Slab::lookup(uint64_t id) const {

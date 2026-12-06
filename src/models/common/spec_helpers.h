@@ -210,10 +210,11 @@ class SuffixHybridMixin : public Base {
         return inner_.context_tokens();
     }
 
-    void adopt_checkpoint(std::span<const int32_t> ctx_tokens, Stream stream) override {
-        inner_.adopt_checkpoint(ctx_tokens, stream);
+    bool adopt_checkpoint(std::span<const int32_t> ctx_tokens, Stream stream) override {
+        if (!inner_.adopt_checkpoint(ctx_tokens, stream)) return false;
         suffix_.reset();
         suffix_.save_checkpoint();
+        return true;
     }
 
   protected:
