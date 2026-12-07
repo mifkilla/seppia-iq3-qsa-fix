@@ -148,6 +148,7 @@ struct Options {
     std::filesystem::path model_path;
     std::optional<std::filesystem::path> vision_path;
     std::optional<std::filesystem::path> ple_path;
+    std::vector<std::pair<std::filesystem::path, float>> loras;
     std::optional<std::filesystem::path> logit_bias_path;
     int device_index = 0;
     bool use_cuda_graphs = true;
