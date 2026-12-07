@@ -166,9 +166,31 @@ __device__ __forceinline__ uint32_t q6k_hi2_bits(uint32_t qh, int q_idx) {
 }
 
 __host__ __device__ constexpr bool is_iq_int8_format(weights::ExpertFormat fmt) noexcept {
-    return fmt == weights::ExpertFormat::iq2_xxs || fmt == weights::ExpertFormat::iq2_xs ||
-           fmt == weights::ExpertFormat::iq2_s || fmt == weights::ExpertFormat::iq3_xxs ||
-           fmt == weights::ExpertFormat::iq3_s;
+    return fmt == weights::ExpertFormat::iq1_m || fmt == weights::ExpertFormat::iq2_xxs ||
+           fmt == weights::ExpertFormat::iq2_xs || fmt == weights::ExpertFormat::iq2_s ||
+           fmt == weights::ExpertFormat::iq3_xxs || fmt == weights::ExpertFormat::iq3_s;
+}
+
+// IQ1_M weight = grid + delta with grid in {-1, 0, 1} and delta = +-1/8, so 8 * weight is the
+// exact integer 8 * grid +- 1 in [-9, 9]; the sub-block scales carry the matching 1/8.
+__device__ __forceinline__ int32_t iq1m_word_i8(const uint8_t* blk, int ib, int j) {
+    const int l = j >> 1;
+    const uint32_t h = blk[32 + 2 * ib + (l >> 1)];
+    const uint32_t idx = blk[4 * ib + l] | ((l & 1) ? ((h << 4) & 0x700u) : ((h << 8) & 0x700u));
+    const uint2 gp = reinterpret_cast<const uint2*>(kernels::iq::iq1s_grid)[idx];
+    const uint32_t g8 = (((j & 1) ? gp.y : gp.x) << 3) & 0xF8F8F8F8u;
+    const bool neg = ((l & 1) ? (h & 0x80u) : (h & 0x08u)) != 0u;
+    return static_cast<int32_t>(__vadd4(g8, neg ? 0xFFFFFFFFu : 0x01010101u));
+}
+
+__device__ __forceinline__ void iq1m_sub_scales(const uint8_t* blk, int ib, float& d0, float& d1) {
+    const auto* sc = reinterpret_cast<const uint16_t*>(blk + 48);
+    const auto bits = static_cast<uint16_t>((sc[0] >> 12) | ((sc[1] >> 8) & 0x00F0u) |
+                                            ((sc[2] >> 4) & 0x0F00u) | (sc[3] & 0xF000u));
+    const float d = __half2float(__ushort_as_half(bits)) * 0.125f;
+    const uint32_t s = static_cast<uint32_t>(sc[ib >> 1]) >> (6 * (ib & 1));
+    d0 = d * static_cast<float>(2 * (s & 7u) + 1);
+    d1 = d * static_cast<float>(2 * ((s >> 3) & 7u) + 1);
 }
 
 __device__ __forceinline__ uint32_t iq_ld_u32_b2(const uint8_t* p) {
@@ -190,8 +212,8 @@ __device__ __forceinline__ int32_t iq_apply_sign4(uint32_t g, uint32_t sign_bits
 // weights 0..15, w[4..7] weights 16..31); weight = d0 * int8 for the first 16 and d1 * int8
 // for the second 16. Blocks are only 2-byte aligned, so every load is 16-bit.
 template <weights::ExpertFormat k_fmt>
-__device__ __forceinline__ void iq_decode_sub32_i8(const uint8_t* blk, int ib, int32_t w[8],
-                                                   float& d0, float& d1) {
+__device__ __forceinline__ void iq_decode_sub32_grid_i8(const uint8_t* blk, int ib, int32_t w[8],
+                                                        float& d0, float& d1) {
     const float d = __half2float(*reinterpret_cast<const __half*>(blk));
     if constexpr (k_fmt == weights::ExpertFormat::iq2_xxs) {
         const uint32_t q2 = iq_ld_u32_b2(blk + 2 + 8 * ib);
@@ -273,15 +295,32 @@ __device__ __forceinline__ void iq_decode_sub32_i8(const uint8_t* blk, int ib, i
 }
 
 template <weights::ExpertFormat k_fmt>
-inline constexpr bool k_iq_two_scales =
-    k_fmt == weights::ExpertFormat::iq2_xs || k_fmt == weights::ExpertFormat::iq2_s;
+__device__ __forceinline__ void iq_decode_sub32_i8(const uint8_t* blk, int ib, int32_t w[8],
+                                                   float& d0, float& d1) {
+    if constexpr (k_fmt == weights::ExpertFormat::iq1_m) {
+#pragma unroll
+        for (int j = 0; j < 8; ++j) w[j] = iq1m_word_i8(blk, ib, j);
+        iq1m_sub_scales(blk, ib, d0, d1);
+    } else {
+        iq_decode_sub32_grid_i8<k_fmt>(blk, ib, w, d0, d1);
+    }
+}
+
+template <weights::ExpertFormat k_fmt>
+inline constexpr bool k_iq_two_scales = k_fmt == weights::ExpertFormat::iq1_m ||
+                                        k_fmt == weights::ExpertFormat::iq2_xs ||
+                                        k_fmt == weights::ExpertFormat::iq2_s;
 
 // Word j (weights 4j..4j+3) of sub-block ib, same layout as iq_decode_sub32_i8's w[j].
 template <weights::ExpertFormat k_fmt>
 __device__ __forceinline__ int32_t iq_decode_word_i8(const uint8_t* blk, int ib, int j) {
     const int l = j >> 1;
     const bool hi = (j & 1) != 0;
-    if constexpr (k_fmt == weights::ExpertFormat::iq2_xxs) {
+    if constexpr (k_fmt == weights::ExpertFormat::iq1_m) {
+        (void)l;
+        (void)hi;
+        return iq1m_word_i8(blk, ib, j);
+    } else if constexpr (k_fmt == weights::ExpertFormat::iq2_xxs) {
         const uint32_t aux = iq_ld_u32_b2(blk + 2 + 8 * ib + 4);
         const uint2 gp = reinterpret_cast<const uint2*>(kernels::iq::iq2xxs_grid)[blk[2 + 8 * ib + l]];
         const uint32_t sg = iq_unpack_ksigns(aux >> (7 * l));
@@ -316,8 +355,12 @@ __device__ __forceinline__ int32_t iq_decode_word_i8(const uint8_t* blk, int ib,
 
 template <weights::ExpertFormat k_fmt>
 __device__ __forceinline__ void iq_sub_scales(const uint8_t* blk, int ib, float& d0, float& d1) {
-    const float d = __half2float(*reinterpret_cast<const __half*>(blk));
-    if constexpr (k_fmt == weights::ExpertFormat::iq2_xxs) {
+    const float d = k_fmt == weights::ExpertFormat::iq1_m
+                        ? 0.0f
+                        : __half2float(*reinterpret_cast<const __half*>(blk));
+    if constexpr (k_fmt == weights::ExpertFormat::iq1_m) {
+        iq1m_sub_scales(blk, ib, d0, d1);
+    } else if constexpr (k_fmt == weights::ExpertFormat::iq2_xxs) {
         const uint32_t aux = iq_ld_u32_b2(blk + 2 + 8 * ib + 4);
         d0 = d1 = d * (0.5f + static_cast<float>(aux >> 28)) * 0.25f;
     } else if constexpr (k_fmt == weights::ExpertFormat::iq2_xs ||
@@ -2754,6 +2797,8 @@ template <>
 struct Sb256Lane<weights::ExpertFormat::iq3_xxs> : Sb256LaneIq {};
 template <>
 struct Sb256Lane<weights::ExpertFormat::iq3_s> : Sb256LaneIq {};
+template <>
+struct Sb256Lane<weights::ExpertFormat::iq1_m> : Sb256LaneIq {};
 
 template <weights::ExpertFormat k_fmt, l2::Evict E>
 __device__ __forceinline__ Sb256Lane<k_fmt> load_sb256_lane(const uint8_t* row_ptr, int sb, int g,
@@ -2967,6 +3012,8 @@ template <>
 struct Sb256Raw4L<weights::ExpertFormat::iq3_xxs> : Sb256Raw4LIq {};
 template <>
 struct Sb256Raw4L<weights::ExpertFormat::iq3_s> : Sb256Raw4LIq {};
+template <>
+struct Sb256Raw4L<weights::ExpertFormat::iq1_m> : Sb256Raw4LIq {};
 
 template <weights::ExpertFormat k_fmt>
 __device__ __forceinline__ float dot_iq_sub32_q8(const uint8_t* blk, int ib, const int32_t* xq) {
@@ -3503,6 +3550,8 @@ template <>
 struct Sb256Raw8L<weights::ExpertFormat::iq3_xxs> : Sb256Raw4LIq {};
 template <>
 struct Sb256Raw8L<weights::ExpertFormat::iq3_s> : Sb256Raw4LIq {};
+template <>
+struct Sb256Raw8L<weights::ExpertFormat::iq1_m> : Sb256Raw4LIq {};
 
 template <weights::ExpertFormat k_fmt>
 struct Sb256Dec8L;
@@ -3522,6 +3571,8 @@ template <>
 struct Sb256Dec8L<weights::ExpertFormat::iq3_xxs> : Sb256Dec8LIq {};
 template <>
 struct Sb256Dec8L<weights::ExpertFormat::iq3_s> : Sb256Dec8LIq {};
+template <>
+struct Sb256Dec8L<weights::ExpertFormat::iq1_m> : Sb256Dec8LIq {};
 
 template <>
 struct Sb256Dec8L<weights::ExpertFormat::q4_k> {

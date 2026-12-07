@@ -1086,10 +1086,12 @@ __device__ __forceinline__ void load_w_half_q8(unsigned char* w_smem, uint32_t s
                               : k_fmt == weights::ExpertFormat::iq2_xs  ? 74
                               : k_fmt == weights::ExpertFormat::iq2_s   ? 82
                               : k_fmt == weights::ExpertFormat::iq3_xxs ? 98
+                              : k_fmt == weights::ExpertFormat::iq1_m   ? 56
                                                                         : 110;
-        static_assert(k_bpb % 4 == 2);
-        constexpr int k_words = (k_bpb + 2) / 4;
-        const int src0 = sb * k_bpb - ((sb & 1) ? 2 : 0);
+        constexpr bool k_al4 = k_bpb % 4 == 0;
+        static_assert(k_al4 || k_bpb % 4 == 2);
+        constexpr int k_words = k_al4 ? k_bpb / 4 : (k_bpb + 2) / 4;
+        const int src0 = sb * k_bpb - ((!k_al4 && (sb & 1)) ? 2 : 0);
 #pragma unroll 1
         for (int idx = tid; idx < 128 * k_words; idx += k_nt) {
             const int r = idx / k_words;
@@ -1197,7 +1199,8 @@ __device__ __forceinline__ void decode_q8_scale(const unsigned char* row_blk, in
         m_sub = __half2float(__ushort_as_half(static_cast<uint16_t>(hdr.x >> 16))) *
                 static_cast<float>(mv);
     } else if constexpr (is_iq_int8_format(k_fmt)) {
-        iq_sub_scales<k_fmt>(row_blk + (odd ? 2 : 0), ib, d_sub, m_sub);
+        iq_sub_scales<k_fmt>(row_blk + ((odd && k_fmt != weights::ExpertFormat::iq1_m) ? 2 : 0),
+                             ib, d_sub, m_sub);
     } else {
         const int kk = ib & 3;
         const uint32_t d_word = *reinterpret_cast<const uint32_t*>(row_blk + 116);
@@ -1257,7 +1260,8 @@ __device__ __forceinline__ void run_q8_stage(const unsigned char* ws, uint32_t a
                 b0[nt] = lo0 | q5k_hi_bit(h0, ib);
                 b1[nt] = lo1 | q5k_hi_bit(h1, ib);
             } else if constexpr (is_iq_int8_format(k_fmt)) {
-                const unsigned char* blk = rb + (odd ? 2 : 0);
+                const unsigned char* blk =
+                    rb + ((odd && k_fmt != weights::ExpertFormat::iq1_m) ? 2 : 0);
                 b0[nt] = static_cast<uint32_t>(iq_decode_word_i8<k_fmt>(blk, ib, c));
                 b1[nt] = static_cast<uint32_t>(iq_decode_word_i8<k_fmt>(blk, ib, 4 + c));
             } else {
@@ -1876,6 +1880,10 @@ void run_wgemm_q8(const void* codes, weights::ExpertFormat fmt, weights::GateUpL
             break;
         case weights::ExpertFormat::iq3_s:
             launch_wgemm_q8_fmt<weights::ExpertFormat::iq3_s, k_mode>(split, softcap, tile_m, grid,
+                                                                      stream, g);
+            break;
+        case weights::ExpertFormat::iq1_m:
+            launch_wgemm_q8_fmt<weights::ExpertFormat::iq1_m, k_mode>(split, softcap, tile_m, grid,
                                                                       stream, g);
             break;
         default:
