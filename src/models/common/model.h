@@ -149,6 +149,12 @@ class ModelRuntime {
     virtual void save_device_checkpoint() = 0;
     virtual void restore_device_checkpoint() = 0;
     virtual std::vector<int32_t> checkpoint_metadata() const { return {}; }
+    virtual bool can_adopt_device_checkpoint(std::span<const int32_t> metadata,
+                                             std::span<const int32_t> tokens) const {
+        (void)metadata;
+        (void)tokens;
+        return true;
+    }
     virtual bool adopt_device_checkpoint(std::span<const int32_t> metadata,
                                          std::span<const int32_t> tokens) {
         (void)metadata;

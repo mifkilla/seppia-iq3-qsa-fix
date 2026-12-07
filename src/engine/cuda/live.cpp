@@ -191,7 +191,6 @@ class LiveEngine final : public Engine {
         fp.edit_hash = runtime_->edit_plan().hash;
         fp.drafter_hash = drafter_ ? drafter_->fingerprint_hash() : 0;
         fp.kv_format = kv_format_;
-        fp.layout_version = 3;
         fingerprint_ = fp;
 
         std::size_t drafter_ckpt_bytes = 0;
@@ -266,7 +265,7 @@ class LiveEngine final : public Engine {
                            std::span<const int32_t> stop_ids,
                            const std::function<bool(std::span<const int32_t>)>& on_tokens,
                            CancelToken cancel,
-                           const std::function<void(int, ReuseMode)>& on_prefill) override {
+                           const std::function<void(int)>& on_prefill) override {
         if (prompt.ids.empty()) {
             throw std::invalid_argument("LiveEngine::generate: prompt is empty");
         }
@@ -308,8 +307,7 @@ class LiveEngine final : public Engine {
             stats.reuse = pre.reuse;
             stats.reused_tokens = pre.reused_tokens;
             if (on_prefill) {
-                on_prefill(pre.cancelled ? 0 : pre.reused_tokens,
-                           pre.cancelled ? ReuseMode::none : pre.reuse);
+                on_prefill(pre.cancelled ? 0 : pre.reused_tokens);
             }
 
             if (pre.cancelled) {

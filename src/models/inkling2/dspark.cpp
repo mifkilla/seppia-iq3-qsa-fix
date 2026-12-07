@@ -201,6 +201,7 @@ Dspark::Dspark(const Settings& settings, const gpu::Facts& facts, bool use_cuda_
     paths_.pdl = facts_.has_pdl ? gpu::PdlMode::on : gpu::PdlMode::off;
     enable_pdl_ = paths_.pdl == gpu::PdlMode::on;
     min_confidence_ = settings.min_confidence;
+    min_confidence_explicit_ = settings.min_confidence_explicit;
     tree_opt_in_ = env::flag("SEPPIA_TREE_SPEC").value_or(false);
 
     heap_.reserve(k_heap_va_reserve_bytes);
@@ -1248,7 +1249,9 @@ bool Dspark::adopt_checkpoint(std::span<const int32_t> ctx_tokens, Stream stream
 }
 
 float Dspark::effective_min_confidence() const noexcept {
-    return std::fabs(min_confidence_ - k_default_min_confidence) > 1e-6f ? min_confidence_ : -1.0f;
+    return (min_confidence_explicit_ || std::fabs(min_confidence_ - k_default_min_confidence) > 1e-6f)
+               ? min_confidence_
+               : -1.0f;
 }
 
 }  // namespace seppia::draft
@@ -1502,6 +1505,7 @@ class HybridDrafter final : public models::SuffixHybridMixin<Dspark, DeviceDraft
   private:
     void maybe_graft(Stream stream) {
         last_grafted_ = false;
+        if (inner_.max_tokens() < kd::k_gamma) return;
         const auto m = strong_suffix_match(last_temperature_);
         if (!m.has_value()) return;
         kd::SuffixGraft sg{};

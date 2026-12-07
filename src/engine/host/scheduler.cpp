@@ -188,7 +188,7 @@ void Scheduler::run_job(Job& job) {
 
     try {
         const Prompt prompt{job.prompt_ids, job.images};
-        const auto on_prefill = [&](int reused, ReuseMode) { job.record_reused_tokens(reused); };
+        const auto on_prefill = [&](int reused) { job.record_reused_tokens(reused); };
         const GenerateStats st = engine_.generate(
             prompt, job.max_new_tokens, job.sampling, stop_list_, on_tokens, job.cancel_token(),
             on_prefill);

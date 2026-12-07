@@ -972,7 +972,7 @@ void Qwen4Runtime::restore_device_checkpoint() {
 }
 
 std::vector<int32_t> Qwen4Runtime::checkpoint_metadata() const {
-    constexpr int32_t k_q4_ckpt_magic = 0x5134434B;  // "Q4CK"
+    constexpr int32_t k_q4_ckpt_magic = 0x5134434B;
     constexpr int32_t k_q4_ckpt_ver = 1;
     const int hist_len = static_cast<int>(state_->ckpt_token_history.size());
     const int tail_n = std::min(hist_len, 64);
@@ -992,16 +992,13 @@ std::vector<int32_t> Qwen4Runtime::checkpoint_metadata() const {
     return meta;
 }
 
-bool Qwen4Runtime::adopt_device_checkpoint(std::span<const int32_t> metadata,
-                                           std::span<const int32_t> tokens) {
-    constexpr int32_t k_q4_ckpt_magic = 0x5134434B;  // "Q4CK"
+bool Qwen4Runtime::can_adopt_device_checkpoint(std::span<const int32_t> metadata,
+                                               std::span<const int32_t> tokens) const {
+    constexpr int32_t k_q4_ckpt_magic = 0x5134434B;
     constexpr int32_t k_q4_ckpt_ver = 1;
     if (metadata.size() < 7 || tokens.empty()) return false;
     if (metadata[0] != k_q4_ckpt_magic || metadata[1] != k_q4_ckpt_ver) return false;
     const int pos = metadata[2];
-    const uint64_t rope_lo = static_cast<uint32_t>(metadata[3]);
-    const uint64_t rope_hi = static_cast<uint32_t>(metadata[4]);
-    const int64_t rope_delta = static_cast<int64_t>((rope_hi << 32) | rope_lo);
     const int hist_len = metadata[5];
     const int tail_n = metadata[6];
     if (pos <= 0 || pos > state_->max_ctx) return false;
@@ -1024,9 +1021,17 @@ bool Qwen4Runtime::adopt_device_checkpoint(std::span<const int32_t> metadata,
             return false;
         }
     }
+    return true;
+}
+
+bool Qwen4Runtime::adopt_device_checkpoint(std::span<const int32_t> metadata,
+                                           std::span<const int32_t> tokens) {
+    if (!can_adopt_device_checkpoint(metadata, tokens)) return false;
+    const uint64_t rope_lo = static_cast<uint32_t>(metadata[3]);
+    const uint64_t rope_hi = static_cast<uint32_t>(metadata[4]);
     state_->ckpt_token_history.assign(tokens.begin(), tokens.end());
-    state_->ckpt_pos = pos;
-    state_->ckpt_rope_pos_delta = rope_delta;
+    state_->ckpt_pos = metadata[2];
+    state_->ckpt_rope_pos_delta = static_cast<int64_t>((rope_hi << 32) | rope_lo);
     return true;
 }
 
@@ -1045,8 +1050,6 @@ std::vector<ConstDeviceSpan> Qwen4Runtime::park_read_spans(int tokens) const {
             out.push_back(ConstDeviceSpan{state_->kv_aux[f], b.aux, 0, 1});
         }
         if (kv::is_sealed(fmt)) {
-            // Unsealed kv_{k,v}_win ring snapshots live inside checkpoint_arena (span 0)
-            // so parked checkpoints stay immune to post-prefill decode ring wraps.
             const std::size_t sb = kv::seal_sink_visit_bytes(model_);
             out.push_back(ConstDeviceSpan{state_->kv_k_sink[f], sb, 0, 1});
             out.push_back(ConstDeviceSpan{state_->kv_v_sink[f], sb, 0, 1});

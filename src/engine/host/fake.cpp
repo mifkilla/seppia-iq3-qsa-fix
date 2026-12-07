@@ -77,7 +77,7 @@ GenerateStats FakeEngine::generate(
     std::span<const int32_t> stop_ids,
     const std::function<bool(std::span<const int32_t>)>& on_tokens,
     CancelToken cancel,
-    const std::function<void(int, ReuseMode)>& on_prefill) {
+    const std::function<void(int)>& on_prefill) {
     if (!config_.has_vision && !prompt.images.empty()) {
         throw std::invalid_argument("vision is disabled on this engine");
     }
@@ -109,7 +109,7 @@ GenerateStats FakeEngine::generate(
         }
     }
 
-    if (on_prefill) on_prefill(reused, reuse);
+    if (on_prefill) on_prefill(reused);
     if (config_.on_start) config_.on_start();
 
     const auto t0 = std::chrono::steady_clock::now();

@@ -275,6 +275,7 @@ class DFlash2 final : public draft::Drafter {
     std::vector<ConstDeviceSpan> checkpoint_read_spans() const override;
     std::vector<DeviceSpan> checkpoint_write_spans() override;
     std::span<const int32_t> context_tokens() const noexcept override;
+    bool can_adopt_checkpoint(std::span<const int32_t> ctx_tokens) const noexcept override;
     bool adopt_checkpoint(std::span<const int32_t> ctx_tokens, Stream stream) override;
 
     const Config& config() const noexcept { return cfg_; }
@@ -366,12 +367,20 @@ class DFlash2 final : public draft::Drafter {
     int win_pos_ = 0;
     std::array<uint32_t, k_max_shortlist_tiers - 1> miss_mask_{};
 
-    int ckpt_active_tier_ = 0;
-    int ckpt_obs_count_ = 0;
-    int ckpt_win_pos_ = 0;
-    std::array<uint32_t, k_max_shortlist_tiers - 1> ckpt_miss_mask_{};
-    std::array<int, k_max_shortlist_tiers - 1> ckpt_hot_cursor_{};
-    std::array<std::array<int32_t, k_shortlist_hot_slots>, k_max_shortlist_tiers - 1> ckpt_hot_ring_{};
+    struct ShortlistState {
+        int active_tier = 0;
+        int obs_count = 0;
+        int win_pos = 0;
+        std::array<uint32_t, k_max_shortlist_tiers - 1> miss_mask{};
+        std::array<int, k_max_shortlist_tiers - 1> hot_cursor{};
+        std::array<std::array<int32_t, k_shortlist_hot_slots>, k_max_shortlist_tiers - 1> hot_ring{};
+    };
+
+    void rebuild_hot_mask() noexcept;
+    bool parse_checkpoint_meta(std::span<const int32_t> ctx_tokens, int& out_length,
+                               ShortlistState& out_state) const noexcept;
+
+    ShortlistState ckpt_shortlist_{};
     std::vector<int32_t> ckpt_ctx_meta_;
 
     std::array<cuda::Graph, k_max_shortlist_tiers> draft_graphs_{};

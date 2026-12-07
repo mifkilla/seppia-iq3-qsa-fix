@@ -159,8 +159,7 @@ class DiskStore final : public Store {
     std::optional<PrefixMatch> find_prefix(std::span<const int32_t> prompt,
                                            int min_tokens) const override {
         std::lock_guard lock(mu_);
-        const bool allow_equal = env::integer_or("SEPPIA_M1_PARKED_FIX", 1) != 0;
-        return find_longest_prefix(slots_, prompt, min_tokens, Location::disk, allow_equal);
+        return find_longest_prefix(slots_, prompt, min_tokens, Location::disk, true);
     }
 
     std::shared_ptr<const Meta> meta(uint64_t id) const override {

@@ -46,6 +46,7 @@ struct Settings {
     std::optional<std::filesystem::path> shortlist_path;
     std::optional<std::filesystem::path> suffix_corpus_path;
     int max_tokens = 7;
+    bool max_tokens_explicit = false;
     weights::DenseFormat weight_format = weights::DenseFormat::bf16;
 };
 
@@ -109,6 +110,10 @@ class Drafter {
     virtual std::vector<ConstDeviceSpan> checkpoint_read_spans() const = 0;
     virtual std::vector<DeviceSpan> checkpoint_write_spans() = 0;
     virtual std::span<const int32_t> context_tokens() const noexcept = 0;
+    virtual bool can_adopt_checkpoint(std::span<const int32_t> ctx_tokens) const noexcept {
+        (void)ctx_tokens;
+        return true;
+    }
     virtual bool adopt_checkpoint(std::span<const int32_t> ctx_tokens, Stream stream) = 0;
 };
 

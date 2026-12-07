@@ -368,6 +368,8 @@ class Qwen4Runtime final : public ModelRuntime {
     void save_device_checkpoint() override;
     void restore_device_checkpoint() override;
     std::vector<int32_t> checkpoint_metadata() const override;
+    bool can_adopt_device_checkpoint(std::span<const int32_t> metadata,
+                                     std::span<const int32_t> tokens) const override;
     bool adopt_device_checkpoint(std::span<const int32_t> metadata,
                                  std::span<const int32_t> tokens) override;
     std::vector<ConstDeviceSpan> park_read_spans(int tokens) const override;

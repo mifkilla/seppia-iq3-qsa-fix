@@ -50,7 +50,7 @@ class FakeEngine final : public Engine {
         std::span<const int32_t> stop_ids,
         const std::function<bool(std::span<const int32_t>)>& on_tokens,
         CancelToken cancel = {},
-        const std::function<void(int, ReuseMode)>& on_prefill = {}) override;
+        const std::function<void(int)>& on_prefill = {}) override;
 
     std::vector<Call> calls() const;
 

@@ -7,7 +7,6 @@
 
 #include "core/cuda/check.h"
 #include "core/host/check.h"
-#include "core/host/os.h"
 #include "core/host/perf.h"
 
 #include <cuda_runtime.h>
@@ -146,27 +145,33 @@ Session::PrefillOutcome Session::prepare_and_prefill(const Prompt& prompt, Cance
     ReuseMode reuse = ReuseMode::none;
     const float* last_logits_dev = nullptr;
 
-    const bool m1_parked_fix = env::integer_or("SEPPIA_M1_PARKED_FIX", 1) != 0;
     std::shared_ptr<const tier::Meta> parked_meta;
-    std::vector<DeviceSpan> parked_dst;
     if (parked_match.has_value()) {
         const std::shared_ptr<const tier::Meta> meta = store_->meta(parked_match->id);
         const bool len_ok = meta != nullptr && !meta->entry.tokens.empty() &&
-                            (m1_parked_fix ? meta->entry.tokens.size() <= n
-                                           : meta->entry.tokens.size() < n);
+                            meta->entry.tokens.size() <= n &&
+                            meta->entry.tokens.size() <=
+                                static_cast<std::size_t>(runtime_.max_ctx_tokens());
         if (len_ok &&
             std::equal(meta->entry.tokens.begin(), meta->entry.tokens.end(), ids.begin())) {
             const int matched = static_cast<int>(meta->entry.tokens.size());
-            std::vector<DeviceSpan> dst = runtime_.park_write_spans(matched);
-            if (drafter_ != nullptr) {
-                const std::vector<DeviceSpan> draft_spans = drafter_->checkpoint_write_spans();
-                dst.insert(dst.end(), draft_spans.begin(), draft_spans.end());
-            }
             std::size_t expected_bytes = 0;
-            for (const DeviceSpan& sp : dst) expected_bytes += sp.packed_bytes();
-            if (expected_bytes == meta->payload_bytes) {
+            for (const ConstDeviceSpan& sp : runtime_.park_read_spans(matched)) {
+                expected_bytes += sp.packed_bytes();
+            }
+            if (drafter_ != nullptr) {
+                for (const ConstDeviceSpan& sp : drafter_->checkpoint_read_spans()) {
+                    expected_bytes += sp.packed_bytes();
+                }
+            }
+            const bool meta_ok =
+                expected_bytes == meta->payload_bytes &&
+                runtime_.can_adopt_device_checkpoint(meta->entry.runtime_metadata,
+                                                     meta->entry.tokens) &&
+                (drafter_ == nullptr ||
+                 drafter_->can_adopt_checkpoint(meta->entry.drafter_context));
+            if (meta_ok) {
                 parked_meta = meta;
-                parked_dst = std::move(dst);
             }
         }
         if (parked_meta == nullptr) {
@@ -176,13 +181,21 @@ Session::PrefillOutcome Session::prepare_and_prefill(const Prompt& prompt, Cance
 
     if (parked_match.has_value()) {
         const uint64_t restore_id = parked_match->id;
+        const int matched = static_cast<int>(parked_meta->entry.tokens.size());
         park_checkpoint();
 
-        bool restored = store_->restore(restore_id, parked_dst, runtime_.stream());
+        std::vector<DeviceSpan> parked_dst = runtime_.park_write_spans(matched);
+        if (drafter_ != nullptr) {
+            const std::vector<DeviceSpan> draft_spans = drafter_->checkpoint_write_spans();
+            parked_dst.insert(parked_dst.end(), draft_spans.begin(), draft_spans.end());
+        }
+        std::size_t dst_bytes = 0;
+        for (const DeviceSpan& sp : parked_dst) dst_bytes += sp.packed_bytes();
+
+        bool restored = dst_bytes == parked_meta->payload_bytes &&
+                        store_->restore(restore_id, parked_dst, runtime_.stream());
         if (restored) {
-            const int matched = static_cast<int>(parked_meta->entry.tokens.size());
-            const bool rt_ok = !m1_parked_fix ||
-                               runtime_.adopt_device_checkpoint(parked_meta->entry.runtime_metadata,
+            const bool rt_ok = runtime_.adopt_device_checkpoint(parked_meta->entry.runtime_metadata,
                                                                 parked_meta->entry.tokens);
             const bool dr_ok =
                 (drafter_ == nullptr) ||

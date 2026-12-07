@@ -114,6 +114,7 @@ class MtpDrafter final : public draft::Drafter {
     std::vector<ConstDeviceSpan> checkpoint_read_spans() const override;
     std::vector<DeviceSpan> checkpoint_write_spans() override;
     std::span<const int32_t> context_tokens() const noexcept override;
+    bool can_adopt_checkpoint(std::span<const int32_t> ctx_tokens) const noexcept override;
     bool adopt_checkpoint(std::span<const int32_t> ctx_tokens, Stream stream) override;
 
     int max_ctx() const noexcept { return max_ctx_tokens_; }
@@ -243,7 +244,7 @@ class HybridMtpDrafter final : public models::SuffixHybridMixin<MtpDrafter> {
         return kind_ == draft::Kind::mtp ? "Qwen4 MTP drafter" : "Qwen4 MTP + Suffix drafter";
     }
     int max_tokens() const noexcept override {
-        return std::max(inner_.max_tokens(), draft::k_suffix_max_tokens);
+        return std::max(inner_.max_tokens(), suffix_max_tokens_);
     }
 
     draft::Proposal propose(int32_t anchor_token, int token_pos, float temperature, uint64_t seed,
@@ -260,6 +261,7 @@ class HybridMtpDrafter final : public models::SuffixHybridMixin<MtpDrafter> {
 
   private:
     draft::Kind kind_ = draft::Kind::hybrid;
+    int suffix_max_tokens_ = draft::k_suffix_max_tokens;
     bool stop_d1_enabled_ = true;
 };
 
