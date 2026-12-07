@@ -104,7 +104,7 @@ nn::LmHead Qwen4Runtime::make_lm_head() const noexcept {
 }
 
 int Qwen4Runtime::prefill_chunk_cap() const noexcept {
-    int cap = std::max(1, std::min(cfg_.profile.prefill_chunk_tokens, 2048));
+    int cap = std::max(1, std::min(cfg_.profile.prefill_chunk_tokens, k_prefill_chunk_max));
     if (state_->has_ple && state_->ple_max_stage_tokens > 0) {
         cap = std::min(cap, state_->ple_max_stage_tokens);
     }
@@ -1112,7 +1112,7 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_qsa_layer(nn::Ctx& c, const LayerWei
         }
     } else {
         constexpr int k_min_sel_slice = 16;
-        constexpr std::size_t k_max_sel_scratch_bytes = std::size_t{32} << 20;
+        constexpr std::size_t k_max_sel_scratch_bytes = std::size_t{192} << 20;
         nn::Tensor<int32_t> sel_blocks{};
         if ((use_sparse || c.is_measuring()) && top_blocks > 0) {
             sel_blocks = c.alloc<int32_t>(tokens, top_blocks);

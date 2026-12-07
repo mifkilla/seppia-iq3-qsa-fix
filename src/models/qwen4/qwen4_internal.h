@@ -44,6 +44,7 @@
 
 namespace seppia::models::qwen4 {
 
+inline constexpr int k_prefill_chunk_max = 8192;
 inline constexpr int k_kv_grow_init_tokens = 16384;
 inline constexpr int k_kv_grow_step_tokens = 8192;
 
