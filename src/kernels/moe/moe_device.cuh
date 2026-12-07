@@ -272,6 +272,69 @@ __device__ __forceinline__ void iq_decode_sub32_i8(const uint8_t* blk, int ib, i
     }
 }
 
+template <weights::ExpertFormat k_fmt>
+inline constexpr bool k_iq_two_scales =
+    k_fmt == weights::ExpertFormat::iq2_xs || k_fmt == weights::ExpertFormat::iq2_s;
+
+// Word j (weights 4j..4j+3) of sub-block ib, same layout as iq_decode_sub32_i8's w[j].
+template <weights::ExpertFormat k_fmt>
+__device__ __forceinline__ int32_t iq_decode_word_i8(const uint8_t* blk, int ib, int j) {
+    const int l = j >> 1;
+    const bool hi = (j & 1) != 0;
+    if constexpr (k_fmt == weights::ExpertFormat::iq2_xxs) {
+        const uint32_t aux = iq_ld_u32_b2(blk + 2 + 8 * ib + 4);
+        const uint2 gp = reinterpret_cast<const uint2*>(kernels::iq::iq2xxs_grid)[blk[2 + 8 * ib + l]];
+        const uint32_t sg = iq_unpack_ksigns(aux >> (7 * l));
+        return iq_apply_sign4(hi ? gp.y : gp.x, sg & (hi ? 0x80402010u : 0x08040201u));
+    } else if constexpr (k_fmt == weights::ExpertFormat::iq2_xs) {
+        const uint32_t q = *reinterpret_cast<const uint16_t*>(blk + 2 + 8 * ib + 2 * l);
+        const uint2 gp = reinterpret_cast<const uint2*>(kernels::iq::iq2xs_grid)[q & 0x1FFu];
+        const uint32_t sg = iq_unpack_ksigns(q >> 9);
+        return iq_apply_sign4(hi ? gp.y : gp.x, sg & (hi ? 0x80402010u : 0x08040201u));
+    } else if constexpr (k_fmt == weights::ExpertFormat::iq2_s) {
+        const uint32_t qh = blk[66 + ib];
+        const uint32_t gi = blk[2 + 4 * ib + l] | ((qh << (8 - 2 * l)) & 0x300u);
+        const uint2 gp = reinterpret_cast<const uint2*>(kernels::iq::iq2s_grid)[gi];
+        const uint32_t s8 = blk[34 + 4 * ib + l];
+        return hi ? iq_apply_sign4(gp.y, ((s8 & 0x30u) << 3) | ((s8 & 0xC0u) << 17))
+                  : iq_apply_sign4(gp.x, ((s8 & 0x03u) << 7) | ((s8 & 0x0Cu) << 21));
+    } else if constexpr (k_fmt == weights::ExpertFormat::iq3_xxs) {
+        const uint32_t aux = iq_ld_u32_b2(blk + 2 + 64 + 4 * ib);
+        const uint32_t g = kernels::iq::iq3xxs_grid[blk[2 + 8 * ib + 2 * l + (hi ? 1 : 0)]];
+        const uint32_t sg = iq_unpack_ksigns(aux >> (7 * l));
+        return iq_apply_sign4(g, sg & (hi ? 0x80402010u : 0x08040201u));
+    } else {
+        static_assert(k_fmt == weights::ExpertFormat::iq3_s);
+        const uint32_t qh = blk[66 + ib];
+        const uint32_t hb = hi ? ((qh << (7 - 2 * l)) & 0x100u) : ((qh << (8 - 2 * l)) & 0x100u);
+        const uint32_t g = kernels::iq::iq3s_grid[blk[2 + 8 * ib + 2 * l + (hi ? 1 : 0)] | hb];
+        const uint32_t s8 = blk[74 + 4 * ib + l];
+        return hi ? iq_apply_sign4(g, ((s8 & 0x30u) << 3) | ((s8 & 0xC0u) << 17))
+                  : iq_apply_sign4(g, ((s8 & 0x03u) << 7) | ((s8 & 0x0Cu) << 21));
+    }
+}
+
+template <weights::ExpertFormat k_fmt>
+__device__ __forceinline__ void iq_sub_scales(const uint8_t* blk, int ib, float& d0, float& d1) {
+    const float d = __half2float(*reinterpret_cast<const __half*>(blk));
+    if constexpr (k_fmt == weights::ExpertFormat::iq2_xxs) {
+        const uint32_t aux = iq_ld_u32_b2(blk + 2 + 8 * ib + 4);
+        d0 = d1 = d * (0.5f + static_cast<float>(aux >> 28)) * 0.25f;
+    } else if constexpr (k_fmt == weights::ExpertFormat::iq2_xs ||
+                         k_fmt == weights::ExpertFormat::iq2_s) {
+        const uint32_t sc = blk[(k_fmt == weights::ExpertFormat::iq2_xs ? 66 : 74) + ib];
+        d0 = d * (0.5f + static_cast<float>(sc & 0x0Fu)) * 0.25f;
+        d1 = d * (0.5f + static_cast<float>(sc >> 4)) * 0.25f;
+    } else if constexpr (k_fmt == weights::ExpertFormat::iq3_xxs) {
+        const uint32_t aux = iq_ld_u32_b2(blk + 2 + 64 + 4 * ib);
+        d0 = d1 = d * (0.5f + static_cast<float>(aux >> 28)) * 0.5f;
+    } else {
+        static_assert(k_fmt == weights::ExpertFormat::iq3_s);
+        const uint32_t sc = blk[106 + (ib >> 1)];
+        d0 = d1 = d * static_cast<float>(1 + 2 * ((sc >> ((ib & 1) << 2)) & 0x0Fu));
+    }
+}
+
 constexpr bool is_kquant_fast_format(weights::ExpertFormat fmt) noexcept {
     return fmt == weights::ExpertFormat::iq4_xs || fmt == weights::ExpertFormat::q4_k ||
            fmt == weights::ExpertFormat::q5_k || fmt == weights::ExpertFormat::q6_k;
