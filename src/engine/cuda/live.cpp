@@ -87,11 +87,11 @@ std::string derive_model_id(std::string_view family, edit::Kind edit_kind) {
 
 class LiveEngine final : public Engine {
   public:
-    explicit LiveEngine(const Options& options) {
+    explicit LiveEngine(const Options& options) : device_index_(options.device_index) {
         const auto t_start = std::chrono::steady_clock::now();
-        CUDA_CHECK(cudaSetDevice(options.device_index));
+        CUDA_CHECK(cudaSetDevice(device_index_));
 
-        const gpu::Facts facts = gpu::read(options.device_index);
+        const gpu::Facts facts = gpu::read(device_index_);
         const ResolvedOptions resolved = resolve_options(options, facts, free_vram_bytes());
 
 #ifdef NDEBUG
@@ -243,6 +243,7 @@ class LiveEngine final : public Engine {
     }
 
     ~LiveEngine() noexcept override {
+        (void)cudaSetDevice(device_index_);
         if (runtime_) cuda::drain_teardown(runtime_->stream());
     }
 
@@ -272,6 +273,7 @@ class LiveEngine final : public Engine {
             throw std::invalid_argument("LiveEngine::generate: max_new_tokens must be non-negative");
         }
         validate_prompt_images(prompt, runtime_->has_vision(), runtime_->vision_tile_px());
+        CUDA_CHECK(cudaSetDevice(device_index_));
 
         const int prompt_tokens = static_cast<int>(prompt.ids.size());
         const int max_ctx = runtime_->max_ctx_tokens();
@@ -385,6 +387,7 @@ class LiveEngine final : public Engine {
         if (store_ == nullptr) {
             throw std::runtime_error("LiveEngine::warm_prefix: KV parking is disabled (pass --kv-disk)");
         }
+        CUDA_CHECK(cudaSetDevice(device_index_));
         const auto t0 = std::chrono::steady_clock::now();
         try {
             const Session::PrefillOutcome pre = session_->prepare_and_prefill(Prompt{prefix, {}}, {});
@@ -437,6 +440,7 @@ class LiveEngine final : public Engine {
         cached_stats_.last_request = stats;
     }
 
+    int device_index_ = 0;
     std::string model_id_;
     kv::Format kv_format_ = kv::Format::int8;
     tier::Fingerprint fingerprint_{};
