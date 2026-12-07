@@ -69,7 +69,11 @@ void test_round_trip_and_prefix() {
     SEPPIA_TEST_THROWS(disk::get(*store, *id_a, wrong_sz), std::invalid_argument);
 
     const std::vector<int32_t> exact = {10, 20, 30};
-    SEPPIA_TEST_CHECK(!store->find_prefix(exact, 2).has_value());
+    const auto exact_hit = store->find_prefix(exact, 2);
+    SEPPIA_TEST_CHECK(exact_hit.has_value());
+    SEPPIA_TEST_EQ(exact_hit->id, *id_a);
+    SEPPIA_TEST_EQ(exact_hit->matched_tokens, 3);
+    SEPPIA_TEST_CHECK(exact_hit->resident == Location::disk);
 
     const std::vector<int32_t> ext = {10, 20, 30, 40};
     const auto hit = store->find_prefix(ext, 2);
