@@ -3,6 +3,7 @@
 #include "core/host/parse.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <stdexcept>
@@ -93,7 +94,14 @@ Bundle::Bundle(const std::filesystem::path& path, std::span<const std::filesyste
         add_unique(path, false);
         for (const auto& sib : discover_split_gguf_siblings(path)) add_unique(sib, true);
         for (const auto& extra : extra_paths) {
-            if (!extra.empty()) add_unique(extra, true);
+            if (extra.empty()) continue;
+            const std::size_t before = tensors_.size();
+            add_unique(extra, true);
+            std::fprintf(stderr, "seppia[checkpoint]: %zu tensor(s) taken from %s\n",
+                         tensors_.size() - before, extra.string().c_str());
+            for (std::size_t i = before; i < tensors_.size() && i < before + 8; ++i) {
+                std::fprintf(stderr, "seppia[checkpoint]:   %s\n", tensors_[i].name.c_str());
+            }
         }
         return;
     }
