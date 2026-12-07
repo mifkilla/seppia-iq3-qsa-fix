@@ -5,6 +5,7 @@
 #include "core/cuda/check.h"
 #include "core/host/check.h"
 #include "core/host/bump.h"
+#include "core/host/logit_bias.h"
 #include "core/host/math.h"
 #include "models/common/weight_helpers.h"
 #include "core/host/perf.h"
@@ -14,6 +15,7 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -156,6 +158,20 @@ Qwen4Runtime::Qwen4Runtime(const RuntimeConfig& cfg, edit::Plan edit_plan)
     tap_slot_.assign(static_cast<std::size_t>(model_.num_layers), -1);
 
     weights_ = load_weights(cfg_, model_, stream_.get());
+    if (cfg_.logit_bias_path.has_value()) {
+        const std::vector<float> table =
+            host::load_logit_bias_file(*cfg_.logit_bias_path, model_.vocab_size);
+        int banned = 0;
+        for (float v : table) {
+            if (std::isinf(v) && v < 0.0f) ++banned;
+        }
+        logit_bias_dev_ = cuda::DeviceBuffer(table.size() * sizeof(float));
+        logit_bias_dev_.copy_from_host_async(table.data(), table.size() * sizeof(float),
+                                             stream_.get());
+        cuda::sync_setup(stream_.get());
+        std::fprintf(stderr, "seppia[qwen4]: logit bias: %d banned of %d tokens (%s)\n", banned,
+                     model_.vocab_size, cfg_.logit_bias_path->string().c_str());
+    }
     state_->has_ple = weights_->has_ple_table && model_.ple_layer_idx >= 0 &&
                       model_.ple_layer_idx < model_.num_layers &&
                       weights_->layers[static_cast<std::size_t>(model_.ple_layer_idx)].ple.valid();
