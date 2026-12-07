@@ -1668,10 +1668,11 @@ std::vector<DeviceSpan> DFlash2::checkpoint_write_spans() {
 
 std::span<const int32_t> DFlash2::context_tokens() const noexcept { return {}; }
 
-void DFlash2::adopt_checkpoint(std::span<const int32_t> ctx_tokens, Stream stream) {
+bool DFlash2::adopt_checkpoint(std::span<const int32_t> ctx_tokens, Stream stream) {
     (void)ctx_tokens;
     last_stream_ = stream;
     has_checkpoint_ = true;
+    return true;
 }
 
 std::unique_ptr<draft::Drafter> make_dflash2(const draft::Settings& settings,

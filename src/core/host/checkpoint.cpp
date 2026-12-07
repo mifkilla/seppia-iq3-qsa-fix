@@ -136,6 +136,7 @@ void Bundle::add_gguf_file(const std::filesystem::path& file_path, bool external
     index_.reserve(index_.size() + gf->tensors().size());
     for (const gguf::TensorInfo& t : gf->tensors()) {
         if (index_.contains(t.name)) {
+            if (external && !tensors_[index_.at(t.name)].external) continue;
             throw std::runtime_error("checkpoint " + path_.string() + ": duplicate tensor " +
                                      t.name);
         }
