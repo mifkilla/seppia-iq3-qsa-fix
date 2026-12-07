@@ -1642,6 +1642,18 @@ int validate_wgemm_8bit_grid(const void* codes, const void* scales, const void* 
     return plan_wgemm_grid<k_mode>(tokens, work, tr, tag);
 }
 
+template <int kH, int kI, int kF, WgemmMode k_mode, int k_k, int k_tm, bool k_softcap>
+void launch_wgemm_fp8_case(int grid, Stream stream, const Wgemm8BitArgs<uint8_t>& g) {
+    launch_dyn_smem<wgemm_fp8_kernel<kH, kI, kF, k_mode, k_k, k_tm, k_softcap>,
+                    WgemmFp8Cfg<kF, k_k, k_tm>::k_smem_bytes>(grid, stream, g);
+}
+
+template <int kH, int kI, int k_k, int k_tm, WgemmMode k_mode, bool k_softcap>
+void launch_wgemm_int8_case(int grid, Stream stream, const Wgemm8BitArgs<int8_t>& g) {
+    launch_dyn_smem<wgemm_int8_nvfp4_kernel<kH, kI, k_mode, k_k, k_tm, k_softcap>,
+                    WgemmInt8Cfg<k_k, k_tm>::k_smem_bytes>(grid, stream, g);
+}
+
 template <int kH, int kI, WgemmMode k_mode, bool k_softcap>
 void run_wgemm_fp8(const void* codes, const void* scales, const float* factors,
                    weights::ExpertFormat fmt, weights::GateUpLayout layout, const uint8_t* a_fp8,
@@ -1656,15 +1668,20 @@ void run_wgemm_fp8(const void* codes, const void* scales, const float* factors,
     const int grid = validate_wgemm_8bit_grid<k_mode>(codes, scales, a_fp8, a_scales, out_bf16,
                                                       tokens, work, tr, tag);
     const Wgemm8BitArgs<uint8_t> g{static_cast<const uint8_t*>(codes), scales, factors, a_fp8,
-                                   a_scales, work, out_bf16};
-    dispatch_bool(fmt == weights::ExpertFormat::nvfp4, [&](auto nvfp4_c) {
-        dispatch_bool(tr == 32, [&](auto tr32_c) {
-            constexpr int k_f = std::decay_t<decltype(nvfp4_c)>::value ? k_fmt_nvfp4 : k_fmt_mxfp8;
-            constexpr int k_tm = std::decay_t<decltype(tr32_c)>::value ? 32 : 128;
-            launch_dyn_smem<wgemm_fp8_kernel<kH, kI, k_f, k_mode, k_k, k_tm, k_softcap>,
-                            WgemmFp8Cfg<k_f, k_k, k_tm>::k_smem_bytes>(grid, stream, g);
-        });
-    });
+                                  a_scales, work, out_bf16};
+    if (fmt == weights::ExpertFormat::nvfp4) {
+        if (tr == 32) {
+            launch_wgemm_fp8_case<kH, kI, k_fmt_nvfp4, k_mode, k_k, 32, k_softcap>(grid, stream, g);
+        } else {
+            launch_wgemm_fp8_case<kH, kI, k_fmt_nvfp4, k_mode, k_k, 128, k_softcap>(grid, stream, g);
+        }
+    } else {
+        if (tr == 32) {
+            launch_wgemm_fp8_case<kH, kI, k_fmt_mxfp8, k_mode, k_k, 32, k_softcap>(grid, stream, g);
+        } else {
+            launch_wgemm_fp8_case<kH, kI, k_fmt_mxfp8, k_mode, k_k, 128, k_softcap>(grid, stream, g);
+        }
+    }
 }
 
 template <int kH, int kI, WgemmMode k_mode, bool k_softcap>
@@ -1683,11 +1700,11 @@ void run_wgemm_int8(const void* codes, const void* scales, const float* factors,
                                                       tokens, work, tr, tag);
     const Wgemm8BitArgs<int8_t> g{static_cast<const uint8_t*>(codes), scales, factors, a_i8,
                                   a_scales, work, out_bf16};
-    dispatch_bool(tr == 32, [&](auto tr32_c) {
-        constexpr int k_tm = std::decay_t<decltype(tr32_c)>::value ? 32 : 128;
-        launch_dyn_smem<wgemm_int8_nvfp4_kernel<kH, kI, k_mode, k_k, k_tm, k_softcap>,
-                        WgemmInt8Cfg<k_k, k_tm>::k_smem_bytes>(grid, stream, g);
-    });
+    if (tr == 32) {
+        launch_wgemm_int8_case<kH, kI, k_k, 32, k_mode, k_softcap>(grid, stream, g);
+    } else {
+        launch_wgemm_int8_case<kH, kI, k_k, 128, k_mode, k_softcap>(grid, stream, g);
+    }
 }
 
 template <bool k_is_fp8>

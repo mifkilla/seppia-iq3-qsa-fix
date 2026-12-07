@@ -2280,10 +2280,10 @@ void dispatch_gemv_impl(const weights::Dense& w, int m, const gpu::Facts& facts,
     const int rows = w.rows;
 
     auto go = [&](auto mc) {
-        constexpr int k_m = decltype(mc)::value;
+        using Km = decltype(mc);
+        constexpr int k_m = Km::value;
         using E = Epi<k_m>;
         E epi = make(mc);
-
         if (w.format != weights::DenseFormat::bf16 && w.format != weights::DenseFormat::fp8 &&
             w.format != weights::DenseFormat::int8) {
             launch_tile_format<k_m, E, Gather>(w, facts.sms, use_pdl, use_l2, stream, epi);
@@ -2316,9 +2316,10 @@ void dispatch_gemv_impl(const weights::Dense& w, int m, const gpu::Facts& facts,
                 constexpr int k_sk = decltype(sk_c)::value;
                 const dim3 grid(static_cast<unsigned>(rows / k_nt));
                 with_fmt([&](auto ft) {
+                    constexpr int k_mv = Km::value;
                     constexpr weights::DenseFormat k_f = decltype(ft)::value;
                     constexpr int k_u = (k_f == weights::DenseFormat::bf16) ? 3 : 4;
-                    launch_dense(gemv_wo_mma_kernel<k_f, K, k_m, k_nt, k_sk, k_u, E, k_evict>,
+                    launch_dense(gemv_wo_mma_kernel<k_f, K, k_mv, k_nt, k_sk, k_u, E, k_evict>,
                                  grid, k_sk * 32, 0, 1, false, use_pdl, stream, wp, sc, 0u, epi);
                 });
             };
@@ -2354,9 +2355,10 @@ void dispatch_gemv_impl(const weights::Dense& w, int m, const gpu::Facts& facts,
                         constexpr int k_b = decltype(blk_c)::value;
                         const dim3 grid(static_cast<unsigned>((rows * 16 + k_b - 1) / k_b));
                         with_fmt([&](auto ft) {
+                            constexpr int k_mv = Km::value;
                             constexpr weights::DenseFormat k_f = decltype(ft)::value;
                             if constexpr (k_f != weights::DenseFormat::bf16) {
-                                launch_dense(gemv_vec_kernel<k_f, K, k_m, 16, k_b, E, Gather, k_evict>,
+                                launch_dense(gemv_vec_kernel<k_f, K, k_mv, 16, k_b, E, Gather, k_evict>,
                                              grid, k_b, 0, 1, false, use_pdl, stream, wp, sc, rows,
                                              0u, epi, rm);
                             }
@@ -2373,9 +2375,10 @@ void dispatch_gemv_impl(const weights::Dense& w, int m, const gpu::Facts& facts,
                 constexpr int k_w = 4;
                 const dim3 blocks(static_cast<unsigned>((rows + 16 * k_w - 1) / (16 * k_w)));
                 with_fmt([&](auto ft) {
+                    constexpr int k_mv = Km::value;
                     constexpr weights::DenseFormat k_f = decltype(ft)::value;
                     constexpr int k_u = (k_f == weights::DenseFormat::bf16) ? 3 : 4;
-                    launch_dense(gemv_mma_nosync_kernel<k_f, K, k_m, k_w, k_u, E, Gather, k_evict>,
+                    launch_dense(gemv_mma_nosync_kernel<k_f, K, k_mv, k_w, k_u, E, Gather, k_evict>,
                                  blocks, 32 * k_w, 0, 1, false, use_pdl, stream, wp, sc, rows,
                                  0u, epi, rm);
                 });
@@ -2385,6 +2388,7 @@ void dispatch_gemv_impl(const weights::Dense& w, int m, const gpu::Facts& facts,
             auto run_mma = [&]() {
                 const dim3 blocks(static_cast<unsigned>((rows + 15) / 16));
                 with_fmt([&](auto ft) {
+                    constexpr int k_mv = Km::value;
                     constexpr weights::DenseFormat k_f = decltype(ft)::value;
                     constexpr int k_span = (k_f == weights::DenseFormat::bf16) ? 32 : 64;
                     constexpr int k_u_pref = (k_f == weights::DenseFormat::bf16) ? k_mma_u_bf16 : Uq;
@@ -2394,7 +2398,7 @@ void dispatch_gemv_impl(const weights::Dense& w, int m, const gpu::Facts& facts,
                         : (k_ks % (k_span * 4) == 0)      ? 4
                         : (k_ks % (k_span * 2) == 0)      ? 2
                                                           : 1;
-                    launch_dense(gemv_mma_kernel<k_f, K, k_m, SplitK, k_u, E, Gather, k_evict>,
+                    launch_dense(gemv_mma_kernel<k_f, K, k_mv, SplitK, k_u, E, Gather, k_evict>,
                                  blocks, 32 * SplitK, 0, 1, false, use_pdl, stream, wp, sc, rows,
                                  0u, epi, rm);
                 });
@@ -2408,17 +2412,18 @@ void dispatch_gemv_impl(const weights::Dense& w, int m, const gpu::Facts& facts,
                 if (use_tc) { run_mma(); return; }
                 constexpr int k_block = Block > 0 ? Block : 32;
                 with_fmt([&](auto ft) {
+                    constexpr int k_mv = Km::value;
                     constexpr weights::DenseFormat k_f = decltype(ft)::value;
                     constexpr int k_t = (k_f == weights::DenseFormat::bf16) ? 32 : 16;
                     if constexpr (k_f != weights::DenseFormat::bf16 && Block == 256 && E::k_inputs > 1) {
                         if (facts.cc() < 89) {
-                            launch_dense(gemv_vec_kernel<k_f, K, k_m, k_t, 128, E, Gather, k_evict>,
+                            launch_dense(gemv_vec_kernel<k_f, K, k_mv, k_t, 128, E, Gather, k_evict>,
                                          dim3(static_cast<unsigned>((rows * k_t + 127) / 128)), 128,
                                          0, 1, false, use_pdl, stream, wp, sc, rows, 0u, epi, rm);
                             return;
                         }
                     }
-                    launch_dense(gemv_vec_kernel<k_f, K, k_m, k_t, k_block, E, Gather, k_evict>,
+                    launch_dense(gemv_vec_kernel<k_f, K, k_mv, k_t, k_block, E, Gather, k_evict>,
                                  dim3(static_cast<unsigned>((rows * k_t + k_block - 1) / k_block)),
                                  k_block, 0, 1, false, use_pdl, stream, wp, sc, rows, 0u, epi, rm);
                 });
