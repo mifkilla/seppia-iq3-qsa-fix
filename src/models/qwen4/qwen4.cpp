@@ -451,15 +451,36 @@ void Qwen4Runtime::allocate_state(int ctx_tokens) {
                             : 0;
         const std::size_t o_qsa = model::bump_offset(b, qsa_tail_total, k_align_bytes);
         const std::size_t o_log = model::bump_offset(b, logits_b, k_align_bytes);
+        const std::size_t ckpt_wb = sealed ? kv::seal_win_visit_bytes(model_) : 0;
+        std::vector<std::size_t> o_kw(static_cast<std::size_t>(state_->num_full), 0);
+        std::vector<std::size_t> o_vw(static_cast<std::size_t>(state_->num_full), 0);
+        if (ckpt_wb > 0) {
+            for (int f = 0; f < state_->num_full; ++f) {
+                const auto fi = static_cast<std::size_t>(f);
+                o_kw[fi] = model::bump_offset(b, ckpt_wb, k_align_bytes);
+                o_vw[fi] = model::bump_offset(b, ckpt_wb, k_align_bytes);
+            }
+        }
         const std::size_t pl = b.used_bytes(k_align_bytes);
         state_->checkpoint_arena.resize(pl);
         state_->ckpt_gdn = state_->checkpoint_arena.at(o_gdn);
         state_->ckpt_ple = state_->has_ple ? state_->checkpoint_arena.at(o_ple) : nullptr;
         state_->ckpt_qsa_tail = state_->checkpoint_arena.at(o_qsa);
         state_->ckpt_logits = reinterpret_cast<float*>(state_->checkpoint_arena.at(o_log));
+        state_->ckpt_kv_win_bytes = ckpt_wb;
+        for (int f = 0; f < state_->num_full; ++f) {
+            const auto fi = static_cast<std::size_t>(f);
+            state_->ckpt_kv_k_win[f] = ckpt_wb > 0 ? state_->checkpoint_arena.at(o_kw[fi]) : nullptr;
+            state_->ckpt_kv_v_win[f] = ckpt_wb > 0 ? state_->checkpoint_arena.at(o_vw[fi]) : nullptr;
+        }
         state_->ckpt_bytes = pl;
         SEPPIA_CHECK(o_log + logits_b <= state_->ckpt_bytes,
                      "qwen4::allocate_state: ckpt_bytes does not cover ckpt_logits");
+        if (ckpt_wb > 0 && state_->num_full > 0) {
+            const auto last = static_cast<std::size_t>(state_->num_full - 1);
+            SEPPIA_CHECK(o_vw[last] + ckpt_wb <= state_->ckpt_bytes,
+                         "qwen4::allocate_state: ckpt_bytes does not cover ckpt_kv_win");
+        }
     }
 
     {
@@ -857,6 +878,16 @@ void Qwen4Runtime::save_device_checkpoint() {
                                    state_->qsa_k_tail[f], tail_b, cudaMemcpyDeviceToDevice,
                                    stream_.get()));
     }
+    if (kv::is_sealed(state_->kv_fmt) && state_->ckpt_kv_win_bytes > 0) {
+        for (int f = 0; f < state_->num_full; ++f) {
+            CUDA_CHECK(cudaMemcpyAsync(state_->ckpt_kv_k_win[f], state_->kv_k_win[f],
+                                       state_->ckpt_kv_win_bytes, cudaMemcpyDeviceToDevice,
+                                       stream_.get()));
+            CUDA_CHECK(cudaMemcpyAsync(state_->ckpt_kv_v_win[f], state_->kv_v_win[f],
+                                       state_->ckpt_kv_win_bytes, cudaMemcpyDeviceToDevice,
+                                       stream_.get()));
+        }
+    }
     CUDA_CHECK(cudaMemcpyAsync(state_->ckpt_logits, state_->dev_logits,
                                static_cast<std::size_t>(model_.vocab_size) * sizeof(float),
                                cudaMemcpyDeviceToDevice, stream_.get()));
@@ -886,6 +917,16 @@ void Qwen4Runtime::restore_device_checkpoint() {
                                    static_cast<const std::byte*>(state_->ckpt_qsa_tail) +
                                        static_cast<std::size_t>(f) * tail_b,
                                    tail_b, cudaMemcpyDeviceToDevice, stream_.get()));
+    }
+    if (kv::is_sealed(state_->kv_fmt) && state_->ckpt_kv_win_bytes > 0) {
+        for (int f = 0; f < state_->num_full; ++f) {
+            CUDA_CHECK(cudaMemcpyAsync(state_->kv_k_win[f], state_->ckpt_kv_k_win[f],
+                                       state_->ckpt_kv_win_bytes, cudaMemcpyDeviceToDevice,
+                                       stream_.get()));
+            CUDA_CHECK(cudaMemcpyAsync(state_->kv_v_win[f], state_->ckpt_kv_v_win[f],
+                                       state_->ckpt_kv_win_bytes, cudaMemcpyDeviceToDevice,
+                                       stream_.get()));
+        }
     }
     state_->token_history = state_->ckpt_token_history;
     state_->cur_pos = state_->ckpt_pos;
@@ -933,6 +974,11 @@ bool Qwen4Runtime::adopt_device_checkpoint(std::span<const int32_t> metadata,
         state_->ckpt_bytes < static_cast<std::size_t>(model_.vocab_size) * sizeof(float)) {
         return false;
     }
+    if (kv::is_sealed(state_->kv_fmt) && state_->num_full > 0 &&
+        (state_->ckpt_kv_win_bytes != kv::seal_win_visit_bytes(model_) ||
+         state_->ckpt_kv_k_win[0] == nullptr || state_->ckpt_kv_v_win[0] == nullptr)) {
+        return false;
+    }
     const std::size_t tail_off = static_cast<std::size_t>(hist_len - tail_n);
     for (int i = 0; i < tail_n; ++i) {
         if (tokens[tail_off + static_cast<std::size_t>(i)] !=
@@ -961,12 +1007,11 @@ std::vector<ConstDeviceSpan> Qwen4Runtime::park_read_spans(int tokens) const {
             out.push_back(ConstDeviceSpan{state_->kv_aux[f], b.aux, 0, 1});
         }
         if (kv::is_sealed(fmt)) {
+            // Unsealed kv_{k,v}_win ring snapshots live inside checkpoint_arena (span 0)
+            // so parked checkpoints stay immune to post-prefill decode ring wraps.
             const std::size_t sb = kv::seal_sink_visit_bytes(model_);
-            const std::size_t wb = kv::seal_win_visit_bytes(model_);
             out.push_back(ConstDeviceSpan{state_->kv_k_sink[f], sb, 0, 1});
             out.push_back(ConstDeviceSpan{state_->kv_v_sink[f], sb, 0, 1});
-            out.push_back(ConstDeviceSpan{state_->kv_k_win[f], wb, 0, 1});
-            out.push_back(ConstDeviceSpan{state_->kv_v_win[f], wb, 0, 1});
         }
         out.push_back(ConstDeviceSpan{state_->qsa_k_pool[f], b.pool, 0, 1});
     }

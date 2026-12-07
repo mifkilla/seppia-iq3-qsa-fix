@@ -212,6 +212,9 @@ struct State {
     void* ckpt_ple = nullptr;
     void* ckpt_qsa_tail = nullptr;
     float* ckpt_logits = nullptr;
+    void* ckpt_kv_k_win[kv::k_max_full_visits]{};
+    void* ckpt_kv_v_win[kv::k_max_full_visits]{};
+    std::size_t ckpt_kv_win_bytes = 0;
     std::size_t ckpt_bytes = 0;
 
     cuda::Arena fixed_io_arena;

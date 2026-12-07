@@ -36,7 +36,7 @@ struct Fingerprint {
     uint64_t edit_hash = 0;
     uint64_t drafter_hash = 0;
     kv::Format kv_format = kv::Format::int8;
-    uint32_t layout_version = 2;
+    uint32_t layout_version = 3;
 
     constexpr bool operator==(const Fingerprint&) const noexcept = default;
 };

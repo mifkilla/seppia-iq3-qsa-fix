@@ -186,7 +186,7 @@ class LiveEngine final : public Engine {
         fp.edit_hash = runtime_->edit_plan().hash;
         fp.drafter_hash = drafter_ ? drafter_->fingerprint_hash() : 0;
         fp.kv_format = kv_format_;
-        fp.layout_version = 2;
+        fp.layout_version = 3;
         fingerprint_ = fp;
 
         std::size_t drafter_ckpt_bytes = 0;
