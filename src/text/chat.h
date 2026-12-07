@@ -226,6 +226,8 @@ class ChatFormat {
         std::optional<int32_t> trigger_token;
         std::optional<int32_t> soft_stop_token;
         std::vector<int32_t> hard_stop_ids;
+        std::optional<int32_t> think_open;
+        std::vector<int32_t> think_exit_ids;
     };
 
     std::vector<int32_t> stop_ids() const;

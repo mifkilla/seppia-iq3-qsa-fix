@@ -601,6 +601,11 @@ ChatFormat::GrammarSpec ChatFormat::grammar_spec() const {
     if (data_->is_chatml) {
         if (data_->think_end >= 0) spec.trigger_token = data_->think_end;
         spec.hard_stop_ids = stop_ids();
+        if (data_->think_start >= 0 && data_->think_end >= 0) {
+            spec.think_open = data_->think_start;
+            spec.think_exit_ids.push_back(data_->think_end);
+            if (data_->tool_start >= 0) spec.think_exit_ids.push_back(data_->tool_start);
+        }
         return spec;
     }
     if (data_->content_text >= 0) spec.trigger_token = data_->content_text;

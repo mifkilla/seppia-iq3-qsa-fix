@@ -281,10 +281,8 @@ void ChatService::handle_protocol(const httplib::Request& req, httplib::Response
         const ParseOptions opts{.structured_outputs = structured_outputs_, .check_room = true};
         parsed = parse_request(chat_body, fmt_, max_model_len_, sampling_defaults_, image_options_,
                                opts);
-        if (parsed.response_format.is_constrained()) {
-            parsed.sampling.constraint =
-                grammar_.create_constraint(parsed.response_format, parsed.prefill_ids);
-        }
+        parsed.sampling.constraint =
+            grammar_.create_constraint(parsed.response_format, parsed.prefill_ids);
     } catch (const BadRequest& e) {
         send_protocol_error(res, protocol, e.status, e.what(), e.param);
         return;

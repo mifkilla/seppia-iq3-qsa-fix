@@ -154,6 +154,72 @@ class GrammarConstraint final : public TokenConstraint {
     std::vector<Step> history_;
 };
 
+class ThinkGuard final : public TokenConstraint {
+  public:
+    ThinkGuard(int vocab_size, std::vector<int32_t> stop_ids, std::vector<int32_t> exit_ids)
+        : vocab_size_(vocab_size), stop_ids_(std::move(stop_ids)), exit_ids_(std::move(exit_ids)) {}
+
+    bool is_active() const noexcept override { return thinking_; }
+
+    bool fill_bitmask(uint32_t* dst_words, int word_count) override {
+        const int vocab_words = (vocab_size_ + 31) / 32;
+        SEPPIA_CHECK(dst_words != nullptr && word_count >= vocab_words,
+                     "think guard: bitmask buffer too small");
+        if (!thinking_) return false;
+        std::memset(dst_words, 0xFF, static_cast<std::size_t>(vocab_words) * sizeof(uint32_t));
+        const int rem = vocab_size_ & 31;
+        if (rem != 0) dst_words[vocab_words - 1] = (uint32_t{1} << rem) - 1u;
+        std::memset(dst_words + vocab_words, 0,
+                    static_cast<std::size_t>(word_count - vocab_words) * sizeof(uint32_t));
+        for (const int32_t id : stop_ids_) {
+            if (id >= 0 && id < vocab_size_) dst_words[id >> 5] &= ~(uint32_t{1} << (id & 31));
+        }
+        return true;
+    }
+
+    bool try_accept(int32_t token) override {
+        if (thinking_ && contains_token(stop_ids_, token)) return false;
+        history_.push_back(thinking_);
+        if (thinking_ && contains_token(exit_ids_, token)) thinking_ = false;
+        return true;
+    }
+
+    void accept(int32_t token) override {
+        const bool ok = try_accept(token);
+        SEPPIA_CHECK(ok, "think guard: stop token accepted inside an open think block");
+    }
+
+    int checkpoint() const override { return static_cast<int>(history_.size()); }
+
+    void rollback_to(int mark) override {
+        const int cur = static_cast<int>(history_.size());
+        SEPPIA_CHECK(mark >= 0 && mark <= cur, "think guard: rollback mark out of range");
+        if (mark == cur) return;
+        thinking_ = history_[static_cast<std::size_t>(mark)];
+        history_.resize(static_cast<std::size_t>(mark));
+    }
+
+  private:
+    int vocab_size_ = 0;
+    std::vector<int32_t> stop_ids_;
+    std::vector<int32_t> exit_ids_;
+    bool thinking_ = true;
+    std::vector<bool> history_;
+};
+
+bool ends_inside_think(const ChatFormat::GrammarSpec& spec, std::span<const int32_t> prefill_ids) {
+    if (!spec.think_open.has_value()) return false;
+    bool open = false;
+    for (const int32_t id : prefill_ids) {
+        if (id == *spec.think_open) {
+            open = true;
+        } else if (contains_token(spec.think_exit_ids, id)) {
+            open = false;
+        }
+    }
+    return open;
+}
+
 }  // namespace
 
 struct GrammarEngine::Impl {
@@ -209,7 +275,12 @@ void GrammarEngine::ensure_initialized() {
 
 std::shared_ptr<TokenConstraint> GrammarEngine::create_constraint(
     const ResponseFormat& format, std::span<const int32_t> prefill_ids) {
-    if (!format.is_constrained()) return nullptr;
+    if (!format.is_constrained()) {
+        const ChatFormat::GrammarSpec spec = fmt_.grammar_spec();
+        if (!ends_inside_think(spec, prefill_ids)) return nullptr;
+        return std::make_shared<ThinkGuard>(static_cast<int>(fmt_.tokenizer().vocab_size()),
+                                            spec.hard_stop_ids, spec.think_exit_ids);
+    }
 
     xgrammar::CompiledGrammar compiled{xgrammar::NullObj{}};
     int vocab_size = 0;

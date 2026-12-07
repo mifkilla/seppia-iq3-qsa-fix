@@ -183,6 +183,50 @@ void test_inkling_trigger_and_soft_stop() {
     SEPPIA_TEST_CHECK(c->is_active());
 }
 
+void test_think_guard_masks_stops_while_thinking() {
+    const ChatFormat fmt = seppia::test::make_qwen_chat_format();
+    GrammarEngine engine(fmt);
+    const Tokenizer& tok = fmt.tokenizer();
+    const int32_t think_start = *tok.token_id("<think>");
+    const int32_t think_end = *tok.token_id("</think>");
+    const int32_t tool_open = *tok.token_id("<tool_call>");
+    const int32_t im_end = *tok.token_id("<|im_end|>");
+    const ResponseFormat rf{};
+
+    SEPPIA_TEST_CHECK(engine.create_constraint(rf, fmt.no_thinking_prefill()) == nullptr);
+    SEPPIA_TEST_CHECK(engine.create_constraint(rf, {}) == nullptr);
+
+    auto c = engine.create_constraint(rf, std::vector<int32_t>{think_start});
+    SEPPIA_TEST_CHECK(c != nullptr);
+    SEPPIA_TEST_CHECK(c->is_active());
+
+    const int words = static_cast<int>((tok.vocab_size() + 31) / 32) + 2;
+    std::vector<uint32_t> mask(static_cast<std::size_t>(words), 0u);
+    SEPPIA_TEST_CHECK(c->fill_bitmask(mask.data(), words));
+    for (const int32_t id : fmt.stop_ids()) SEPPIA_TEST_CHECK(!bit_allowed(mask, id));
+    SEPPIA_TEST_CHECK(bit_allowed(mask, think_end));
+    SEPPIA_TEST_CHECK(bit_allowed(mask, tool_open));
+    SEPPIA_TEST_CHECK(bit_allowed(mask, tok.encode("a", false)[0]));
+    SEPPIA_TEST_EQ(mask[static_cast<std::size_t>(words - 1)], 0u);
+
+    const int start_mark = c->checkpoint();
+    SEPPIA_TEST_CHECK(accept_sequence(*c, tok, "Let me think"));
+    SEPPIA_TEST_CHECK(!c->try_accept(im_end));
+    SEPPIA_TEST_CHECK(c->is_active());
+
+    c->accept(think_end);
+    SEPPIA_TEST_CHECK(!c->is_active());
+    SEPPIA_TEST_CHECK(!c->fill_bitmask(mask.data(), words));
+    SEPPIA_TEST_CHECK(c->try_accept(im_end));
+
+    c->rollback_to(start_mark);
+    SEPPIA_TEST_CHECK(c->is_active());
+    SEPPIA_TEST_CHECK(!c->try_accept(im_end));
+    c->accept(tool_open);
+    SEPPIA_TEST_CHECK(!c->is_active());
+    SEPPIA_TEST_CHECK(c->try_accept(im_end));
+}
+
 void test_invalid_schema_throws() {
     const ChatFormat fmt = seppia::test::make_qwen_chat_format();
     GrammarEngine engine(fmt);
@@ -207,6 +251,7 @@ int main() {
         test_issue37_schema_and_special_exclusion();
         test_think_trigger_and_rollback();
         test_inkling_trigger_and_soft_stop();
+        test_think_guard_masks_stops_while_thinking();
         test_invalid_schema_throws();
     });
 }
