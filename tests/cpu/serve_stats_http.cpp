@@ -950,6 +950,16 @@ void test_anthropic_messages_and_openai_responses() {
                      })},
     });
     SEPPIA_TEST_EQ(anth_multi.at("messages").at(1).at("reasoning_content").get<std::string>(), "check dir");
+    SEPPIA_TEST_CHECK(!anth_multi.contains("reasoning_effort"));
+
+    const Json anth_effort = serve::anthropic_to_chat_body(Json{
+        {"max_tokens", 64},
+        {"messages", Json::array({Json{{"role", "user"}, {"content", "hi"}}})},
+        {"thinking", {{"type", "adaptive"}}},
+        {"output_config", {{"effort", "low"}}},
+    });
+    SEPPIA_TEST_EQ(anth_effort.at("reasoning_effort").get<std::string>(), "low");
+    SEPPIA_TEST_CHECK(anth_effort.at("enable_thinking").get<bool>());
     SEPPIA_TEST_EQ(anth_multi.at("messages").at(2).at("role").get<std::string>(), "tool");
     SEPPIA_TEST_CHECK(anth_multi.at("messages").at(2).at("content").get<std::string>().find("[Tool Error]") !=
                       std::string::npos);

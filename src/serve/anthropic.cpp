@@ -347,6 +347,9 @@ Json anthropic_to_chat_body(const Json& body, bool require_max_tokens) {
             else if (*type == "enabled" || *type == "adaptive") out["enable_thinking"] = true;
         }
     }
+    if (const auto oc = body.find("output_config"); oc != body.end() && oc->is_object()) {
+        if (const std::string* effort = str_at(*oc, "effort")) out["reasoning_effort"] = *effort;
+    }
 
     if (const auto stop = body.find("stop_sequences"); stop != body.end() && !stop->is_null()) {
         out["stop"] = *stop;
